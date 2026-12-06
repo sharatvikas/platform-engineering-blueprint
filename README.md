@@ -20,27 +20,26 @@ This blueprint is a fully functional, opinionated IDP you can fork and adapt. It
 
 ## Platform Components
 
+```mermaid
+flowchart TB
+    DEV["Product engineer"] --> BS["Backstage<br/>catalog · software templates · TechDocs"]
+    BS -- "scaffolds repo + manifests" --> GIT[("Git")]
+    DEV -- "commits a claim" --> GIT
+    GIT --> GHA["GitHub Actions<br/>CI · terraform validate · drift detection"]
+    GIT --> ARGO["Argo CD<br/>App-of-Apps"]
+    ARGO --> XP["Crossplane<br/>XRDs + compositions"]
+    ARGO --> ADD["cluster add-ons<br/>cert-manager · ingress-nginx ·<br/>kube-prometheus-stack · Karpenter"]
+    XP --> AWS["AWS: RDS · S3 · IAM"]
+    TF["Terraform (bootstrap)"] --> EKS["VPC · EKS · Karpenter ·<br/>Argo CD install"]
+    EKS --> ARGO
 ```
-┌────────────────────────────────────────────────────────────────┐
-│                    Developer Experience Layer                  │
-│                                                                │
-│  ┌─────────────────────────────────────────────────────────┐  │
-│  │           Backstage (Internal Developer Portal)         │  │
-│  │  Service Catalog │ Software Templates │ Tech Docs       │  │
-│  └──────────────────────────┬──────────────────────────────┘  │
-│                             │                                  │
-│              ┌──────────────┼────────────────┐                 │
-│              │              │                │                 │
-│  ┌───────────▼──┐  ┌────────▼──────┐  ┌─────▼─────────────┐  │
-│  │   ArgoCD     │  │  Crossplane   │  │   GitHub Actions   │  │
-│  │  (GitOps CD) │  │  (Infra CRDs) │  │   (CI Pipelines)  │  │
-│  └───────────┬──┘  └────────┬──────┘  └─────┬─────────────┘  │
-│              │              │                │                 │
-│  ┌───────────▼──────────────▼────────────────▼─────────────┐  │
-│  │               Infrastructure Layer                      │  │
-│  │   EKS Clusters │ RDS │ S3 │ VPC │ IAM │ Route53         │  │
-│  └─────────────────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────────────────┘
+
+### Bootstrap and sync waves
+
+```mermaid
+flowchart LR
+    T["terraform apply<br/>envs/production"] --> R["root App-of-Apps"]
+    R --> W5["wave -5<br/>AppProjects"] --> W0["wave 0<br/>cert-manager"] --> W1["wave 1<br/>ingress-nginx"] --> W2["wave 2<br/>monitoring + Crossplane"] --> W3["wave 3<br/>providers · XRDs ·<br/>compositions"] --> W4["wave 4<br/>Backstage"]
 ```
 
 ---
