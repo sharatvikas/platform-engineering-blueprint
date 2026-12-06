@@ -123,11 +123,11 @@ module "karpenter" {
 # Exec-based auth: tokens are minted per-operation via `aws eks get-token`,
 # so they never expire mid-apply and never land in state.
 provider "helm" {
-  kubernetes {
+  kubernetes = {
     host                   = module.eks.cluster_endpoint
     cluster_ca_certificate = base64decode(module.eks.cluster_ca_certificate)
 
-    exec {
+    exec = {
       api_version = "client.authentication.k8s.io/v1beta1"
       command     = "aws"
       args        = ["eks", "get-token", "--cluster-name", module.eks.cluster_name, "--region", var.aws_region]
@@ -154,26 +154,28 @@ resource "helm_release" "karpenter" {
   chart            = "karpenter"
   version          = "0.36.1"
 
-  set {
-    name  = "serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn"
-    value = module.karpenter.controller_role_arn
-  }
-  set {
-    name  = "settings.clusterName"
-    value = local.cluster_name
-  }
-  set {
-    name  = "settings.interruptionQueue"
-    value = module.karpenter.interruption_queue_name
-  }
-  set {
-    name  = "controller.resources.requests.cpu"
-    value = "250m"
-  }
-  set {
-    name  = "controller.resources.requests.memory"
-    value = "512Mi"
-  }
+  set = [
+    {
+      name  = "serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn"
+      value = module.karpenter.controller_role_arn
+    },
+    {
+      name  = "settings.clusterName"
+      value = local.cluster_name
+    },
+    {
+      name  = "settings.interruptionQueue"
+      value = module.karpenter.interruption_queue_name
+    },
+    {
+      name  = "controller.resources.requests.cpu"
+      value = "250m"
+    },
+    {
+      name  = "controller.resources.requests.memory"
+      value = "512Mi"
+    },
+  ]
 
   depends_on = [module.karpenter]
 }
