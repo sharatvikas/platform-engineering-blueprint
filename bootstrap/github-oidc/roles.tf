@@ -72,11 +72,20 @@ data "aws_iam_policy_document" "tf_state_access" {
     resources = [local.state_bucket_arn]
   }
 
+  # Read-only state: this role runs plan/drift, never apply. Only lock files
+  # (S3-native locking) are writable, so PR-context code cannot alter state.
   statement {
-    sid       = "TFStateObjectRW"
+    sid       = "TFStateRead"
     effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    actions   = ["s3:GetObject"]
     resources = ["${local.state_bucket_arn}/*"]
+  }
+
+  statement {
+    sid       = "TFLockfileRW"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = ["${local.state_bucket_arn}/*.tflock"]
   }
 
   statement {
@@ -98,10 +107,14 @@ data "aws_iam_policy_document" "tf_state_access" {
 # Read-only everywhere (AWS-managed ReadOnlyAccess) + Terraform state R/W. It
 # deliberately CANNOT create, modify or delete infrastructure.
 #
-# Trust: every repo in var.ci_role_repos, on ANY branch/PR/env (`:*`), so a
-# workflow can be tested from a feature branch before merge. That is safe only
-# because the role is read-only; fork PRs get no OIDC token. Repos that deploy
-# need their own, narrower-trusted role.
+# Trust: every repo in var.ci_role_repos, from `main` and from pull requests
+# only. Fork PRs get no OIDC token, but anyone with push access can reach this
+# role by opening a PR, so it is plan-only: state is read-only (lock files
+# excepted) and data/secret reads are denied.
+#
+# ReadOnlyAccess can read DATA (S3 objects, SSM SecureStrings via the
+# AWS-managed key, DynamoDB items), not just configuration, so an explicit
+# deny below blocks object and secret reads outside the Terraform state.
 # =============================================================================
 data "aws_iam_policy_document" "ci_trust" {
   statement {
@@ -121,16 +134,19 @@ data "aws_iam_policy_document" "ci_trust" {
     }
 
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = [for repo in var.ci_role_repos : "repo:${var.github_org}/${repo}:*"]
+      values = flatten([for repo in var.ci_role_repos : [
+        "repo:${var.github_org}/${repo}:ref:refs/heads/main",
+        "repo:${var.github_org}/${repo}:pull_request",
+      ]])
     }
   }
 }
 
 resource "aws_iam_role" "github_actions_ci" {
   name                 = var.ci_role_name
-  description          = "GitHub Actions CI (OIDC): read-only + Terraform state, for ${join(", ", var.ci_role_repos)} on any branch"
+  description          = "GitHub Actions CI (OIDC): read-only (no data/secret reads) + Terraform state, for ${join(", ", var.ci_role_repos)} on main and PRs"
   assume_role_policy   = data.aws_iam_policy_document.ci_trust.json
   max_session_duration = 3600
 }
@@ -138,6 +154,46 @@ resource "aws_iam_role" "github_actions_ci" {
 resource "aws_iam_role_policy_attachment" "github_actions_ci_readonly" {
   role       = aws_iam_role.github_actions_ci.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/ReadOnlyAccess"
+}
+
+data "aws_iam_policy_document" "ci_deny_data_reads" {
+  statement {
+    sid           = "DenyObjectReadsOutsideTfState"
+    effect        = "Deny"
+    actions       = ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectTorrent"]
+    not_resources = ["${local.state_bucket_arn}/*"]
+  }
+
+  statement {
+    sid           = "DenyStateWritesExceptLock"
+    effect        = "Deny"
+    actions       = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+    not_resources = ["${local.state_bucket_arn}/*.tflock"]
+  }
+
+  # Best-effort deny of data-plane reads that ReadOnlyAccess allows. A deny
+  # list cannot be exhaustive; a custom allowlist is the stronger long-term fix.
+  statement {
+    sid    = "DenySecretAndDataReads"
+    effect = "Deny"
+    actions = [
+      "ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory",
+      "secretsmanager:GetSecretValue", "kms:Decrypt", "ec2:GetPasswordData", "ec2:DescribeInstanceAttribute",
+      "lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:ListFunctions", "lambda:ListVersionsByFunction",
+      "dynamodb:Scan", "dynamodb:Query", "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:PartiQLSelect", "dynamodb:GetRecords",
+      "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults", "logs:StartLiveTail",
+      "sqs:ReceiveMessage", "kinesis:GetRecords", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage",
+      "athena:GetQueryResults", "cognito-idp:ListUsers", "cognito-idp:AdminGetUser", "sns:GetSubscriptionAttributes",
+      "codecommit:GetFile", "codecommit:GetBlob", "glue:GetConnection", "glue:GetConnections",
+    ]
+    not_resources = [local.state_lock_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "github_actions_ci_deny_data" {
+  name   = "deny-data-and-secret-reads"
+  role   = aws_iam_role.github_actions_ci.id
+  policy = data.aws_iam_policy_document.ci_deny_data_reads.json
 }
 
 resource "aws_iam_role_policy" "github_actions_ci_state" {

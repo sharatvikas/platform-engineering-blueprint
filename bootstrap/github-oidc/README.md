@@ -17,7 +17,7 @@ Account ID is resolved with `data.aws_caller_identity` — nothing is hardcoded.
 
 | Role | Repo | Purpose | Permissions |
 |---|---|---|---|
-| `github-actions-ci` | every repo in `ci_role_repos` (default: `platform-engineering-blueprint`, `terraform-ai-guardian`), **any branch** | plan / validate / drift | AWS-managed `ReadOnlyAccess` + Terraform state R/W (state bucket + lock table). No infra mutation. |
+| `github-actions-ci` | every repo in `ci_role_repos` (default: `platform-engineering-blueprint`, `terraform-ai-guardian`), **`main` and pull requests only** | plan / validate / drift | AWS-managed `ReadOnlyAccess` minus data and secret reads (best-effort explicit deny: S3 objects outside the state bucket, SSM/Secrets Manager values, `kms:Decrypt`, Lambda config, DynamoDB items, log contents, …) + Terraform state **read-only** (lock files excepted). Plan and drift only, never apply. |
 | `gha-oidc-guardian-org-reader` | `terraform-ai-guardian` | multi-account scanning | `organizations:Describe*/List*`, `sts:AssumeRole` into member-account role, `config:*` read, `securityhub:*` read. |
 | `gha-oidc-finops-reader` | `aws-finops-intelligence` | cost/usage read | Cost Explorer (`ce:Get*/Describe*/List*`), CloudWatch metrics read, Compute Optimizer `Get*`, `ec2:Describe*`, `rds:Describe*`, `s3:List*`, `pricing:*`. No write. |
 
@@ -39,8 +39,10 @@ command to run. Summary:
 > **Why four secrets point at one CI role:** `AWS_PLAN_ROLE_ARN`,
 > `TF_AWS_ROLE_ARN`, `AWS_DRIFT_ROLE_ARN` and `AWS_TERRAFORM_ROLE_ARN` all need
 > the identical permission set (read-only everywhere + Terraform state access).
-> One role keeps the mapping auditable. It trusts any branch so a workflow can be
-> tested before merge; that is acceptable only because the role is read-only.
+> One role keeps the mapping auditable. It trusts `main` and pull requests (fork
+> PRs get no OIDC token), not arbitrary branch pushes. `ReadOnlyAccess` alone
+> can read data (S3 objects, SSM SecureStrings through the AWS-managed key), so
+> the role also carries an explicit deny on data and secret reads.
 > Give a repo that deploys its own role with `trusted_git_ref` pinned to `main`.
 >
 > **Private repos:** add them to `ci_role_repos` in your gitignored
